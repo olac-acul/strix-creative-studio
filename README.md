@@ -56,7 +56,14 @@ With *Show the image in the terminal* ticked, Iris draws the result directly in 
 - **Kitty and Ghostty** work locally and over SSH, because Iris recognizes them from `TERM`. With Kitty you can use `kitten ssh` if the server lacks Kitty's terminfo.
 - **WezTerm, iTerm2 and Konsole** work locally. Over SSH their environment variables are not forwarded, so Iris does not recognize them.
 - **Alacritty, GNOME Terminal/Ptyxis** and other terminals without these protocols cannot show images.
-- **tmux and screen** block the graphics escape codes.
+- **tmux** works with Kitty and Ghostty (from the cockpit, after the image has been built with cockpit 0.5.0 or later) once passthrough is enabled. Add this line to `~/.tmux.conf` on the server and reload it with `tmux source-file ~/.tmux.conf`:
+
+  ```
+  set -g allow-passthrough on
+  ```
+
+  Inside tmux the cockpit asks tmux which terminal it is attached to and Iris wraps its graphics in tmux's passthrough sequence. tmux doesn't know about the picture, so scrolling or switching windows can erase it.
+- **screen** blocks the graphics escape codes.
 
 If nothing appears, the image is still saved in `~/iris/output`.
 
@@ -69,7 +76,7 @@ On start (and with the `u` key) the cockpit compares the Iris commit inside the 
 
 After each successful build, old images are removed. Models are never touched.
 
-The status also says **Rebuild needed** when a newer cockpit adds something to the image (for example the interactive session size). In that case press **Install / update** once.
+The status also says **Rebuild needed** when a newer cockpit adds something to the image (for example the interactive session size, or pictures inside tmux). In that case press **Install / update** once.
 
 ### Cockpit updates
 
@@ -96,7 +103,12 @@ Folders can be changed in the **Settings** tab.
 
 ## Changes to Iris
 
-The image applies a small patch to Iris before compiling ([`patch-iris.sh`](iris_cockpit/assets/patch-iris.sh)): the interactive session reads its starting size from `IRIS_CLI_WIDTH` / `IRIS_CLI_HEIGHT`, while upstream always starts at 256x256. If Iris's code changes and the patch no longer applies, the build still succeeds and the session simply starts at 256x256.
+The image applies two small patches to Iris before compiling ([`patch-iris.sh`](iris_cockpit/assets/patch-iris.sh)):
+
+- **cli-size**: the interactive session reads its starting size from `IRIS_CLI_WIDTH` / `IRIS_CLI_HEIGHT`, while upstream always starts at 256x256.
+- **tmux-passthrough**: when `TMUX` is set, the Kitty graphics codes are wrapped in tmux's passthrough sequence, so pictures reach the real terminal.
+
+If Iris's code changes and a patch no longer applies, the build still succeeds and Iris behaves like upstream (the session starts at 256x256, no pictures inside tmux).
 
 ## Using it without the TUI
 

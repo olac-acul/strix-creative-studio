@@ -24,7 +24,7 @@ from .runtime import (
     COCKPIT_REPO, DOWNLOADED, INCOMPLETE, MISSING, MODELS, CockpitInfo, Config,
     ImageInfo, RemoteInfo, build_cmd, check_cockpit, check_remote, cockpit_update_cmd,
     dir_size_gb, engine_available, host_report, inspect_image, model_status, now_stamp,
-    pretty, prune_cmd, remove_image_cmd, run_cmd,
+    pretty, prune_cmd, remove_image_cmd, run_cmd, tmux_passthrough_off,
 )
 
 SIZES = [256, 512, 768, 1024, 1280, 1536, 1792]
@@ -370,9 +370,12 @@ class IrisCockpit(App):
 
     # ----------------------------------------------------- run helpers --
 
-    def run_suspended(self, cmd: list[str], title: str, env: dict[str, str] | None = None) -> int:
+    def run_suspended(self, cmd: list[str], title: str, env: dict[str, str] | None = None,
+                      note: str = "") -> int:
         with self.suspend():
             print(f"\n\033[1m{title}\033[0m\n\033[2m$ {pretty(cmd)}\033[0m\n", flush=True)
+            if note:
+                print(f"\033[33m{note}\033[0m\n", flush=True)
             try:
                 rc = subprocess.call(cmd, env={**os.environ, **(env or {})})
             except FileNotFoundError:
@@ -631,7 +634,9 @@ class IrisCockpit(App):
             inner += ["-i", target]
         if self.query_one("#gen-show", Checkbox).value:
             inner.append("--show")
-        rc = self.run_suspended(run_cmd(self.cfg, inner, extra_mounts=mounts), f"Generating with {model}")
+        note = self._tmux_note() if "--show" in inner else ""
+        rc = self.run_suspended(run_cmd(self.cfg, inner, extra_mounts=mounts), f"Generating with {model}",
+                                note=note)
         out = self.cfg.output_path / fname
         log = self.query_one("#gen-log", Static)
         if rc == 0 and out.exists():
@@ -648,7 +653,7 @@ class IrisCockpit(App):
         if not model:
             return
         w, h = self._gen_size()
-        if self.image.outdated:
+        if self._image_rev() < 2:
             self.notify(f"This image predates the size option: the session starts at 256x256. "
                         f"Press Install / update, or type !size {w}x{h} in the session.",
                         severity="warning", timeout=10)
@@ -659,7 +664,25 @@ class IrisCockpit(App):
         self.run_suspended(
             run_cmd(self.cfg, ["iris", "-d", f"/models/{model}"], env=env, extra_mounts=[f"{session}:/tmp"]),
             f"Interactive session with {model} at {w}x{h} (!help for commands, !size WxH to change "
-            f"size, !quit to exit). Images in {session}", env=env)
+            f"size, !quit to exit). Images in {session}", env=env, note=self._tmux_note())
+
+    def _image_rev(self) -> int:
+        try:
+            return int(self.image.cockpit_rev or 0)
+        except ValueError:
+            return 0
+
+    def _tmux_note(self) -> str:
+        """Inside tmux, why pictures might not appear ("" if nothing to say)."""
+        if not os.environ.get("TMUX"):
+            return ""
+        if self._image_rev() < 3:
+            return ("Inside tmux this image can't show pictures: "
+                    "press Install / update once in the Status tab.")
+        if tmux_passthrough_off():
+            return ("tmux blocks the pictures: add 'set -g allow-passthrough on' to ~/.tmux.conf, "
+                    "then run 'tmux source-file ~/.tmux.conf'.")
+        return ""
 
     # ---------------------------------------------------------- settings --
 

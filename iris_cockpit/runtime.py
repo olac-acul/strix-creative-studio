@@ -22,7 +22,8 @@ CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) /
 # cockpit can tell the user to rebuild an older image.
 #   1: initial image
 #   2: patch cli-size (interactive session starts at IRIS_CLI_WIDTH x IRIS_CLI_HEIGHT)
-IMAGE_REV = "2"
+#   3: patch tmux-passthrough (images shown inside tmux)
+IMAGE_REV = "3"
 
 
 # --------------------------------------------------------------------------- #
@@ -196,6 +197,49 @@ def gpu_args(cfg: Config) -> list[str]:
     return args
 
 
+def tmux_client_term() -> str:
+    """Inside tmux, the TERM of the terminal tmux is attached to (e.g. xterm-kitty)."""
+    if not os.environ.get("TMUX"):
+        return ""
+    try:
+        r = subprocess.run(["tmux", "display-message", "-p", "#{client_termname}"],
+                           capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    term = r.stdout.strip() if r.returncode == 0 else ""
+    return term if re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", term) else ""
+
+
+def terminal_env_args() -> list[str]:
+    """Terminal variables for the container, so that --show can pick
+    Kitty/Ghostty/WezTerm/iTerm2/Konsole. Inside tmux, TERM is the real
+    terminal's (tmux's own TERM hides it) and TMUX tells the patched Iris to
+    wrap the graphics codes in tmux's passthrough sequence."""
+    args: list[str] = []
+    real_term = tmux_client_term()
+    if real_term:
+        args += ["-e", f"TERM={real_term}", "-e", "TMUX"]
+    names = ["TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "WEZTERM_PANE", "KONSOLE_VERSION"]
+    if not real_term:
+        names.insert(0, "TERM")
+    for k in names:
+        if os.environ.get(k):
+            args += ["-e", k]
+    return args
+
+
+def tmux_passthrough_off() -> bool:
+    """True if we are inside tmux and allow-passthrough is off (images can't get through)."""
+    if not os.environ.get("TMUX"):
+        return False
+    try:
+        r = subprocess.run(["tmux", "show-options", "-gv", "allow-passthrough"],
+                           capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and r.stdout.strip() == "off"
+
+
 def run_cmd(cfg: Config, inner: list[str], *, extra_mounts: list[str] | None = None,
             env: dict[str, str] | None = None, workdir: str = "/output",
             name: str | None = None) -> list[str]:
@@ -212,10 +256,7 @@ def run_cmd(cfg: Config, inner: list[str], *, extra_mounts: list[str] | None = N
     # environment and never appear in the command line shown to the user.
     for k in (env or {}):
         cmd += ["-e", k]
-    # Terminal type, so that --show can pick Kitty/Ghostty/WezTerm/iTerm2/Konsole
-    for k in ("TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "WEZTERM_PANE", "KONSOLE_VERSION"):
-        if os.environ.get(k):
-            cmd += ["-e", k]
+    cmd += terminal_env_args()
     cmd += [cfg.image] + inner
     return cmd
 

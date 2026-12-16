@@ -36,3 +36,41 @@ if grep -q 'state.width = CLI_DEFAULT_WIDTH;' iris_cli.c \
 else
     echo "WARNING patch cli-size: Iris code changed, not applied (interactive session starts at 256x256)"
 fi
+
+# --------------------------------------------------------------------------
+# tmux-passthrough: inside tmux (TMUX set) the Kitty graphics escape codes are
+# wrapped in tmux's passthrough sequence (ESC P tmux; ... ESC \, with every
+# ESC doubled), so they reach the real terminal. tmux needs
+# "set -g allow-passthrough on". The cockpit also sets TERM to the terminal
+# tmux is attached to (#{client_termname}), so Iris recognizes Kitty.
+# --------------------------------------------------------------------------
+if grep -q -F 'iris_in_tmux' terminals.c; then
+    echo "patch tmux-passthrough: already applied"
+elif [ "$(grep -c -F 'printf("\033\\");' terminals.c)" = 1 ] \
+   && [ "$(grep -c -F 'if (first) {' terminals.c)" = 1 ] \
+   && grep -q -F '#include <unistd.h>' terminals.c; then
+    awk '
+        { line = $0 }
+        index(line, "if (first) {") {
+            print "        if (iris_in_tmux()) fputs(\"\\033Ptmux;\\033\", stdout);"
+        }
+        index(line, "printf(\"\\033\\\\\");") {
+            print "        if (iris_in_tmux()) fputs(\"\\033\", stdout);"
+            print line
+            print "        if (iris_in_tmux()) fputs(\"\\033\\\\\", stdout);"
+            next
+        }
+        { print }
+        line == "#include <unistd.h>" {
+            print ""
+            print "/* iris-cockpit: inside tmux, wrap graphics in the passthrough sequence */"
+            print "static int iris_in_tmux(void) {"
+            print "    const char *t = getenv(\"TMUX\");"
+            print "    return t && *t;"
+            print "}"
+        }
+    ' terminals.c > terminals.c.new && mv terminals.c.new terminals.c
+    echo "patch tmux-passthrough: applied"
+else
+    echo "WARNING patch tmux-passthrough: Iris code changed, not applied (no images inside tmux)"
+fi
