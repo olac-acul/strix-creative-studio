@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "strix-creative-studio"
-version = "0.7.0"
+version = "0.7.1"
 description = "TUI to generate images (antirez/iris.c) and videos (MiniMax H3 via Gufo) with Podman on AMD Strix Halo"
 requires-python = ">=3.10"
 dependencies = ["textual>=1.0"]

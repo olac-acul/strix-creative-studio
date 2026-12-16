@@ -321,7 +321,7 @@ class VideoPreset:
 VIDEO_PRESETS: list[VideoPreset] = [
     VideoPreset("fast", "fast · 512x512", "20 steps at a smaller internal size: approximate, about 4 min for 5 s"),
     VideoPreset("aggressive", "aggressive · 512x512", "like fast, skipping more work: quicker, rougher"),
-    VideoPreset("exact", "exact · 512x512", "the released schedule, 50 steps: best quality, slow"),
+    VideoPreset("exact", "exact · 512x512", "the released schedule, 50 steps: best quality, about 21 min for 5 s"),
     VideoPreset("exact-1344x768", "exact · 1344x768", "the released schedule at full resolution: slowest, most memory"),
     VideoPreset("dev", "dev · 3 frames", "5 steps, 3 frames at 256x256, no audio: checks the setup in under a minute"),
 ]

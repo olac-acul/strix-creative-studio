@@ -105,7 +105,7 @@ Gufo checks the files against its pinned manifest every time it loads them and r
 |---|---|---|
 | `fast` | 512 × 512 | 20 steps at a smaller internal size, approximate. A 5 s video took about 4 minutes on a Strix Halo. |
 | `aggressive` | 512 × 512 | Like `fast`, skipping more work. |
-| `exact` | 512 × 512 | The released schedule, 50 steps: best quality, slow. |
+| `exact` | 512 × 512 | The released schedule, 50 steps: best quality, slow. A 5 s video took about 21 minutes on a Strix Halo (memory peak 38 GiB); it keeps the colours of a first frame better than `fast`, and the motion is more natural. |
 | `exact-1344x768` | 1344 × 768 | The released schedule at full resolution: slowest, most memory. |
 | `dev` | 3 frames, 256 × 256 | No audio, no MP4: checks the setup in under a minute. |
 
@@ -113,7 +113,7 @@ Gufo checks the files against its pinned manifest every time it loads them and r
 
 **First and last frame.** *First frame* animates an image (PNG, JPEG or WebP); **Latest image as first frame** fills in the newest image from the output folder, so you can go straight from the Images tab to a video. *Last frame* sets the image the video ends on; with both, H3 makes the transition. The first frame sets the aspect ratio, the preset the size. `fast` and `aggressive` follow the frames less closely than `exact`.
 
-While it runs, Gufo prints the phases (prompt, denoising, video and audio decoding). At the end the studio shows a summary with the time of each phase and the memory peak. Loading the weights takes a while before the first step. The denoiser needs about 34 GiB of GPU memory, more at 1344 × 768. In practice H3 doesn't run next to another model (for example an LLM server): in one test it ran out of memory with 97 of 124 GiB free while an LLM server held 27 GiB. The Video tab shows how much GPU memory other programs are using and asks for confirmation before starting if it's more than 4 GiB.
+While it runs, Gufo prints the phases (prompt, denoising, video and audio decoding). At the end the studio shows a summary with the time of each phase and the memory peak. Loading the weights takes a while before the first step. The denoiser needs about 34 GiB of GPU memory with `fast` and 38 GiB with `exact`, more at 1344 × 768. In practice H3 doesn't run next to another model (for example an LLM server): in one test it ran out of memory with 97 of 124 GiB free while an LLM server held 27 GiB. The Video tab shows how much GPU memory other programs are using and asks for confirmation before starting if it's more than 4 GiB.
 
 **libx264.** Gufo encodes the video with `libx264`, but the toolbox's Fedora ffmpeg doesn't have it ([issue #149](https://github.com/kyuz0/amd-strix-halo-toolboxes/issues/149)). The studio mounts a small ffmpeg wrapper ([`ffmpeg-openh264`](strix_creative_studio/assets/ffmpeg-openh264)) through `GUFO_FFMPEG`: if `libx264` is missing it encodes with `libopenh264` at a high bitrate, otherwise it changes nothing.
 
