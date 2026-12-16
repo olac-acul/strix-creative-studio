@@ -131,4 +131,6 @@ The container also provides `iris-download <model>` (downloads into `/models`) a
 
 **The build fails on ROCm packages.** Package names change between Fedora releases: try setting *Fedora version* to the previous or next release and rebuild from scratch.
 
+**The cockpit ignores keys after "Update cockpit".** Close it (Ctrl+Q, or close the terminal window) and start `iris-cockpit` again. After restarting itself, the cockpit logs what it receives from the terminal for one minute in `~/.cache/iris-cockpit/restart.log`: if keys don't show up there, they never reached the TUI. Please attach that file when reporting the problem.
+
 **Large models run out of memory.** On Strix Halo the GPU uses GTT memory, whose limit depends on the kernel. The Status tab shows how much the driver sees; AMD documents the `amd-ttm` tool (`pipx install amd-debug-tools`) to raise it.

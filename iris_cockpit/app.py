@@ -6,10 +6,13 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 
 from rich.text import Text
-from textual import on, work
+from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
@@ -28,6 +31,16 @@ from .runtime import (
 )
 
 SIZES = [256, 512, 768, 1024, 1280, 1536, 1792]
+
+# Set before restarting after a cockpit update: the new process logs what it
+# receives from the terminal for a minute, to diagnose a TUI that ignores keys.
+RESTART_ENV = "IRIS_COCKPIT_RESTARTED"
+RESTART_LOG_SECONDS = 60
+
+
+def restart_log_path() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return Path(base) / "iris-cockpit" / "restart.log"
 
 
 # Palette (same values as the Textual theme, also used in Rich text)
@@ -150,6 +163,48 @@ class IrisCockpit(App):
         self.remote = RemoteInfo(ok=False)
         self.cockpit: CockpitInfo | None = None
         self.restart = False
+        self._restart_log = None
+        self._rlog_last = None
+        self._restart_t0 = time.monotonic()
+        if os.environ.pop(RESTART_ENV, None):
+            try:
+                path = restart_log_path()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                self._restart_log = open(path, "w", encoding="utf-8")
+                self._rlog(f"restarted after update: v{__version__}, TERM={os.environ.get('TERM', '')}, "
+                           f"tmux={'yes' if os.environ.get('TMUX') else 'no'}, {time.strftime('%Y-%m-%d %H:%M:%S')}")
+            except OSError:
+                self._restart_log = None
+
+    # ------------------------------------------------- restart diagnostics --
+
+    def _rlog(self, msg: str) -> None:
+        if self._restart_log is None:
+            return
+        try:
+            self._restart_log.write(f"{time.monotonic() - self._restart_t0:7.2f}s  {msg}\n")
+            self._restart_log.flush()
+        except (OSError, ValueError):
+            self._restart_log = None
+
+    def _rlog_threads(self) -> None:
+        self._rlog("threads: " + ", ".join(sorted(t.name for t in threading.enumerate())))
+
+    def _rlog_close(self) -> None:
+        self._rlog("end of log")
+        if self._restart_log is not None:
+            self._restart_log.close()
+            self._restart_log = None
+
+    async def on_event(self, event: events.Event) -> None:
+        # Key and mouse events come back here when they bubble up: log them once
+        if self._restart_log is not None and event is not self._rlog_last and isinstance(
+                event, (events.Key, events.MouseDown, events.Resize, events.AppFocus, events.AppBlur)):
+            self._rlog_last = event
+            detail = event.key if isinstance(event, events.Key) else (
+                f"{event.size.width}x{event.size.height}" if isinstance(event, events.Resize) else "")
+            self._rlog(f"{type(event).__name__} {detail}".rstrip())
+        await super().on_event(event)
 
     # ------------------------------------------------------------------ UI --
 
@@ -260,6 +315,10 @@ class IrisCockpit(App):
         self.update_token_hint()
         self.render_host()
         self.action_refresh()
+        if self._restart_log is not None:
+            self._rlog("mounted")
+            self.set_timer(3, self._rlog_threads)
+            self.set_timer(RESTART_LOG_SECONDS, self._rlog_close)
 
     # ------------------------------------------------------------ status --
 
@@ -700,15 +759,51 @@ class IrisCockpit(App):
         self.load_status(check_remote_too=True)
 
 
+def reset_terminal() -> None:
+    """Put the terminal back in a plain state before restarting in place.
+
+    A manual restart goes through the shell, which resets the line discipline
+    and swallows stray input; os.execv does not. So undo every mode Textual may
+    have left on (Kitty keyboard flags, alternate screen, mouse, paste, focus,
+    in-band resize), wait for late replies from the terminal and drop them.
+    """
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    import termios
+    out = sys.__stdout__
+    out.write("\x1b[=0;1u"        # Kitty keyboard flags off (alternate screen)
+              "\x1b[?1049l"       # leave the alternate screen
+              "\x1b[=0;1u"        # Kitty keyboard flags off (main screen)
+              "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l\x1b[?1016l"  # mouse
+              "\x1b[?2004l\x1b[?1004l\x1b[?2048l"   # paste, focus, in-band resize
+              "\x1b[?7h\x1b[?25h\x1b[0m")           # wrap, cursor, colours
+    out.flush()
+    fd = sys.stdin.fileno()
+    try:
+        attrs = termios.tcgetattr(fd)
+        attrs[0] |= termios.ICRNL
+        attrs[3] |= termios.ICANON | termios.ECHO | termios.ISIG
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except termios.error:
+        pass
+    time.sleep(0.5)
+    try:
+        termios.tcflush(fd, termios.TCIFLUSH)
+    except termios.error:
+        pass
+
+
 def main() -> None:
-    import sys
     if "--version" in sys.argv:
         print(__version__)
         return
     app = IrisCockpit()
     app.run()
     if app.restart:
-        # Restart with the freshly installed code
+        # Restart with the freshly installed code, from a clean terminal
+        reset_terminal()
+        print("Cockpit updated: restarting...", flush=True)
+        os.environ[RESTART_ENV] = "1"
         os.execv(sys.executable, [sys.executable, "-m", "iris_cockpit", *sys.argv[1:]])
 
 
