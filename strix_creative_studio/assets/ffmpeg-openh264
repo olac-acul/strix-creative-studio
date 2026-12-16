@@ -1,0 +1,20 @@
+#!/bin/sh
+# ffmpeg wrapper for Gufo (GUFO_FFMPEG). Gufo encodes MP4 video with
+# "-c:v libx264 -preset fast -crf 18", but Fedora's ffmpeg-free (used by the
+# kyuz0 gufo toolbox) has no libx264. If libx264 is missing, swap it for
+# libopenh264 at a high bitrate and drop the x264-only options; everything
+# else is passed through unchanged.
+if /usr/bin/ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libx264 '; then
+  exec /usr/bin/ffmpeg "$@"
+fi
+n=$#; i=0; skip=0
+while [ $i -lt $n ]; do
+  a=$1; shift; i=$((i+1))
+  if [ $skip -gt 0 ]; then skip=$((skip-1)); continue; fi
+  case "$a" in
+    libx264) set -- "$@" libopenh264 -b:v 12M -maxrate 16M; continue;;
+    -preset|-crf|-tune|-profile:v|-x264-params) skip=1; continue;;
+  esac
+  set -- "$@" "$a"
+done
+exec /usr/bin/ffmpeg "$@"

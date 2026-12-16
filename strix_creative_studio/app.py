@@ -1,8 +1,9 @@
-"""Iris Cockpit: TUI to install, update and use Iris on Strix Halo."""
+"""Strix Creative Studio: TUI for images (Iris) and videos (MiniMax H3 via Gufo) on Strix Halo."""
 
 from __future__ import annotations
 
 import os
+import random
 import shlex
 import shutil
 import subprocess
@@ -24,23 +25,26 @@ from textual.widgets import (
 
 from . import __version__
 from .runtime import (
-    COCKPIT_REPO, DOWNLOADED, INCOMPLETE, MISSING, MODELS, CockpitInfo, Config,
-    ImageInfo, RemoteInfo, build_cmd, check_cockpit, check_remote, cockpit_update_cmd,
-    dir_size_gb, engine_available, host_report, inspect_image, model_status, now_stamp,
-    pretty, prune_cmd, remove_image_cmd, run_cmd, tmux_passthrough_off,
+    COCKPIT_REPO, DOWNLOADED, GPU_BUSY_GIB, H3_DOWNLOAD_HINT, INCOMPLETE, MISSING, MODELS, PACKAGE,
+    VIDEO_FPS, VIDEO_PRESETS, CockpitInfo, Config, ImageInfo, RemoteInfo, VideoEngineInfo,
+    build_cmd, cache_dir, check_cockpit, check_remote, cockpit_update_cmd, dir_size_gb,
+    engine_available, gpu_memory_used_gib, h3_weights_status, host_report, inspect_image, inspect_video_engine,
+    model_status, now_stamp, pretty, prune_cmd, pull_video_engine_cmd, remove_image_cmd,
+    run_cmd, running_containers, tmux_passthrough_off, video_cmd, video_frame_counts, video_report_lines,
 )
 
 SIZES = [256, 512, 768, 1024, 1280, 1536, 1792]
 
 # Set before restarting after a cockpit update: the new process logs what it
 # receives from the terminal for a minute, to diagnose a TUI that ignores keys.
-RESTART_ENV = "IRIS_COCKPIT_RESTARTED"
+RESTART_ENV = "STRIX_STUDIO_RESTARTED"
 RESTART_LOG_SECONDS = 60
 
 
 def restart_log_path() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return Path(base) / "iris-cockpit" / "restart.log"
+    return cache_dir() / "restart.log"
+
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 
 
 # Palette (same values as the Textual theme, also used in Rich text)
@@ -94,9 +98,9 @@ class Confirm(ModalScreen[bool]):
         self.dismiss(event.button.id == "yes")
 
 
-class IrisCockpit(App):
-    TITLE = "Iris Cockpit"
-    SUB_TITLE = f"antirez/iris.c on AMD Strix Halo · cockpit v{__version__}"
+class StrixStudio(App):
+    TITLE = "Strix Creative Studio"
+    SUB_TITLE = f"Iris images and MiniMax H3 videos on AMD Strix Halo · v{__version__}"
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (110, "-wide")]
     CSS = """
     Screen { background: $background; align-horizontal: center; }
@@ -142,6 +146,7 @@ class IrisCockpit(App):
     #settings-actions, #settings-note { padding: 0 2; }
     .note { color: $text-muted; height: auto; padding: 0 0 1 0; }
     #gen-show { margin: 0; padding: 0; }
+    #video-prompt { height: 6; background: $panel; padding: 0 1; }
 
     Confirm { align: center middle; background: $background 70%; }
     #dialog { width: 64; height: auto; padding: 1 2; background: $surface;
@@ -162,6 +167,7 @@ class IrisCockpit(App):
         self.image = ImageInfo(present=False)
         self.remote = RemoteInfo(ok=False)
         self.cockpit: CockpitInfo | None = None
+        self.video_engine = VideoEngineInfo(present=False)
         self.restart = False
         self._restart_log = None
         self._rlog_last = None
@@ -210,21 +216,21 @@ class IrisCockpit(App):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="banner"):
-            yield Static("✿  Iris Cockpit", id="brand")
-            yield Static(f"antirez/iris.c · AMD Strix Halo · v{__version__}", id="tagline")
+            yield Static("✿  Strix Creative Studio", id="brand")
+            yield Static(f"Iris images · MiniMax H3 video · AMD Strix Halo · v{__version__}", id="tagline")
         with TabbedContent(initial="tab-status"):
             with TabPane("Status", id="tab-status"):
                 with VerticalScroll():
                     with Grid(id="overview"):
-                        with card(Vertical(), "Iris"):
+                        with card(Vertical(), "Iris (images)"):
                             yield Static("Checking...", id="status", classes="info")
                             with Horizontal(classes="buttons"):
                                 yield Button("Install / update", id="build", variant="primary", compact=True)
                                 yield Button("Rebuild from scratch", id="rebuild", variant="warning", compact=True)
-                        with card(Vertical(), "Cockpit"):
+                        with card(Vertical(), "Studio"):
                             yield Static("Checking...", id="cockpit", classes="info")
                             with Horizontal(classes="buttons"):
-                                yield Button("Update cockpit", id="cockpit-update", variant="primary", compact=True)
+                                yield Button("Update studio", id="cockpit-update", variant="primary", compact=True)
                     yield card(Static("", id="changelog"), "What's new in Iris")
                     with card(Vertical(), "Tools"):
                         with Horizontal(classes="buttons"):
@@ -249,7 +255,7 @@ class IrisCockpit(App):
                             yield Button("Download selected", id="download", variant="primary", compact=True)
                             yield Button("Delete selected", id="delete-model", variant="error", compact=True)
                             yield Button("Refresh list", id="refresh-models", compact=True)
-            with TabPane("Generate", id="tab-generate"):
+            with TabPane("Images", id="tab-generate"):
                 with VerticalScroll():
                     with card(Vertical(id="prompt-card"), "Prompt"):
                         yield TextArea(id="prompt", compact=True)
@@ -279,10 +285,44 @@ class IrisCockpit(App):
                             yield Button("Interactive session", id="interactive", compact=True)
                         yield Static("Width and height also set the starting size of the interactive session.",
                                      id="gen-log", classes="note")
+            with TabPane("Video", id="tab-video"):
+                with VerticalScroll():
+                    with card(Vertical(), "MiniMax H3 with Gufo"):
+                        yield Static("Checking...", id="video-status", classes="info")
+                        with Horizontal(classes="buttons"):
+                            yield Button("Install / update engine", id="video-pull", compact=True)
+                    with card(Vertical(id="video-prompt-card"), "Prompt"):
+                        yield TextArea(id="video-prompt", compact=True)
+                    with card(Vertical(), "Parameters"):
+                        with Grid(classes="form"):
+                            yield Label("Preset")
+                            yield Select([(p.label, p.key) for p in VIDEO_PRESETS], value="fast",
+                                         id="video-preset", allow_blank=False, compact=True)
+                            yield Label("Length")
+                            yield Select([(f"{n / VIDEO_FPS:.1f} s ({n} frames)", n) for n in video_frame_counts()],
+                                         value=video_frame_counts()[0], id="video-frames",
+                                         allow_blank=False, compact=True)
+                            yield Label("Seed")
+                            yield Input(placeholder="random", id="video-seed", type="integer", compact=True)
+                            yield Label("")
+                            yield Static("")
+                            yield Label("First frame")
+                            yield Input(placeholder="optional: image to animate (PNG, JPEG, WebP)",
+                                        id="video-first", classes="wide", compact=True)
+                            yield Label("Last frame")
+                            yield Input(placeholder="optional: image to end on", id="video-last",
+                                        classes="wide", compact=True)
+                        yield Static("", id="video-preset-note", classes="note")
+                        with Horizontal(classes="buttons"):
+                            yield Button("Generate video", id="video-generate", variant="primary", compact=True)
+                            yield Button("Latest image as first frame", id="video-latest", compact=True)
+                        yield Static("Videos are saved in the output folder, with sound. A first frame sets "
+                                     "the aspect ratio; the preset sets the size.", id="video-log", classes="note")
             with TabPane("Settings", id="tab-settings"):
                 with VerticalScroll():
                     for title, fields in [
-                        ("Folders", [("models_dir", "Models"), ("output_dir", "Images")]),
+                        ("Folders", [("models_dir", "Iris models"), ("output_dir", "Images and videos")]),
+                        ("Video", [("video_image", "Gufo image"), ("h3_model_dir", "MiniMax H3 weights")]),
                         ("Build", [("image", "Image name"), ("iris_repo", "Iris repository"),
                                    ("iris_ref", "Branch"), ("gpu_arch", "GPU architecture"),
                                    ("fedora_version", "Fedora version"), ("engine", "Container engine")]),
@@ -309,6 +349,9 @@ class IrisCockpit(App):
         table = self.query_one("#models-table", DataTable)
         table.add_columns("Model", "Status", "Size", "License", "Token")
         self.query_one("#prompt", TextArea).text = "A picture of a lighthouse at dawn, ASA 400 film"
+        self.query_one("#video-prompt", TextArea).text = (
+            "A red fox walking through fresh snow at dawn, soft wind, crunching footsteps")
+        self._video_preset_changed()
         self.query_one("#cockpit-update", Button).display = False
         self.query_one("#changelog").display = False
         self.refresh_models()
@@ -332,6 +375,8 @@ class IrisCockpit(App):
     def load_status(self, check_remote_too: bool = True) -> None:
         image = inspect_image(self.cfg)
         self.call_from_thread(self._set_status, image, None)
+        video = inspect_video_engine(self.cfg)
+        self.call_from_thread(self._set_video_status, video)
         if check_remote_too:
             remote = check_remote(self.cfg, image.commit if image.present else "")
             self.call_from_thread(self._set_status, image, remote)
@@ -359,7 +404,7 @@ class IrisCockpit(App):
         self.query_one("#cockpit", Static).update(t)
         self.query_one("#cockpit-update", Button).display = info.update_available
         if info.update_available:
-            self.notify("A new version of the cockpit is available.", timeout=6)
+            self.notify("A new version of the studio is available.", timeout=6)
 
     @staticmethod
     def _short(text: str, n: int = 50) -> str:
@@ -372,7 +417,7 @@ class IrisCockpit(App):
         t = Text()
         if not engine_available(self.cfg):
             t.append(f"● {self.cfg.engine} not found\n", style=f"bold {ERR}")
-            t.append("Install it (e.g. sudo dnf install podman) and restart the cockpit.", style=MUTED)
+            t.append("Install it (e.g. sudo dnf install podman) and restart the studio.", style=MUTED)
             self.query_one("#status", Static).update(t)
             return
         if image.present:
@@ -394,7 +439,7 @@ class IrisCockpit(App):
                      style=MUTED)
         elif image.outdated:
             t.append("● Rebuild needed\n", style=f"bold {WARN}")
-            t.append("This cockpit version adds features to the image: press Install / update.", style=MUTED)
+            t.append("This studio version adds features to the image: press Install / update.", style=MUTED)
         elif self.remote.ok:
             if image.commit == self.remote.sha or self.remote.status in ("behind", "identical"):
                 t.append("● Up to date with the latest commit", style=f"bold {OK}")
@@ -430,7 +475,9 @@ class IrisCockpit(App):
     # ----------------------------------------------------- run helpers --
 
     def run_suspended(self, cmd: list[str], title: str, env: dict[str, str] | None = None,
-                      note: str = "") -> int:
+                      note: str = "", after=None) -> int:
+        """Run cmd in the terminal with the TUI suspended. `after(rc)` runs before
+        the "Press Enter" prompt, to print a summary next to the output."""
         with self.suspend():
             print(f"\n\033[1m{title}\033[0m\n\033[2m$ {pretty(cmd)}\033[0m\n", flush=True)
             if note:
@@ -442,9 +489,14 @@ class IrisCockpit(App):
                 rc = 127
             except KeyboardInterrupt:
                 rc = 130
+            if after is not None:
+                try:
+                    after(rc)
+                except Exception as e:  # noqa: BLE001 - a summary must never break the TUI
+                    print(f"(no summary: {e})")
             colour = "32" if rc == 0 else "31"
             try:
-                input(f"\n\033[{colour}m[exit code {rc}]\033[0m Press Enter to return to the cockpit...")
+                input(f"\n\033[{colour}m[exit code {rc}]\033[0m Press Enter to return to the studio...")
             except (EOFError, KeyboardInterrupt):
                 pass
         return rc
@@ -474,15 +526,15 @@ class IrisCockpit(App):
         cmd = cockpit_update_cmd(info.remote.sha)
         if cmd is None:
             self.notify("Neither pip nor uv is available: update manually with "
-                        f"pipx uninstall iris-cockpit && pipx install git+{COCKPIT_REPO}",
+                        f"pipx uninstall {PACKAGE} && pipx install git+{COCKPIT_REPO}",
                         severity="error", timeout=15)
             return
-        rc = self.run_suspended(cmd, f"Updating the cockpit to {info.remote.sha[:7]}")
+        rc = self.run_suspended(cmd, f"Updating the studio to {info.remote.sha[:7]}")
         if rc == 0:
             self.restart = True
             self.exit()
         else:
-            self.notify("Cockpit update failed: check the output.", severity="error")
+            self.notify("Studio update failed: check the output.", severity="error")
 
     @on(Button.Pressed, "#rebuild")
     def _rebuild(self) -> None:
@@ -743,18 +795,165 @@ class IrisCockpit(App):
                     "then run 'tmux source-file ~/.tmux.conf'.")
         return ""
 
+    # ------------------------------------------------------------- video --
+
+    def _set_video_status(self, info: VideoEngineInfo) -> None:
+        self.video_engine = info
+        t = Text()
+        if not engine_available(self.cfg):
+            kv(t, "Engine", f"{self.cfg.engine} not found", ERR)
+            self.query_one("#video-status", Static).update(t)
+            return
+        if info.present:
+            kv(t, "Engine", f"Gufo {info.revision or '(unknown commit)'}  ·  built {info.created}")
+        else:
+            kv(t, "Engine", "not installed: press Install / update engine (a few GB)", WARN)
+        kv(t, "Image", self.cfg.video_image, MUTED)
+        status, detail = h3_weights_status(self.cfg)
+        if status == DOWNLOADED:
+            kv(t, "Weights", detail)
+        else:
+            kv(t, "Weights", f"{'incomplete' if status == INCOMPLETE else 'not found'}: {detail}", WARN)
+            t.append(H3_DOWNLOAD_HINT + "\n", style=MUTED)
+        used = gpu_memory_used_gib()
+        if used is not None:
+            busy = used >= GPU_BUSY_GIB
+            kv(t, "GPU busy", f"{used:.0f} GiB in use by other programs"
+               + (": stop them before a video (see Generate video)" if busy else ""), WARN if busy else "")
+        if info.present and status == DOWNLOADED:
+            t.append("● Ready", style=f"bold {OK}")
+            t.append("  ·  uses about 36 GiB of GPU memory while it runs", style=MUTED)
+        self.query_one("#video-status", Static).update(t)
+
+    @on(Select.Changed, "#video-preset")
+    def _video_preset_changed(self) -> None:
+        key = self.query_one("#video-preset", Select).value
+        preset = next((p for p in VIDEO_PRESETS if p.key == key), None)
+        self.query_one("#video-preset-note", Static).update(preset.note if preset else "")
+        self.query_one("#video-frames", Select).disabled = key == "dev"
+
+    @on(Button.Pressed, "#video-pull")
+    def _video_pull(self) -> None:
+        if not engine_available(self.cfg):
+            self.notify(f"{self.cfg.engine} is not installed.", severity="error")
+            return
+        rc = self.run_suspended(pull_video_engine_cmd(self.cfg), f"Pulling {self.cfg.video_image}")
+        if rc == 0:
+            subprocess.run([self.cfg.engine, "image", "prune", "-f"], capture_output=True)
+            self.notify("Video engine up to date.")
+        self.load_status(check_remote_too=False)
+
+    @on(Button.Pressed, "#video-latest")
+    def _video_latest(self) -> None:
+        out = self.cfg.output_path
+        images = [p for p in out.glob("*") if p.suffix.lower() in IMAGE_SUFFIXES and p.is_file()] \
+            if out.is_dir() else []
+        if not images:
+            self.notify(f"No images in {out}: generate one in the Images tab.", severity="warning")
+            return
+        latest = max(images, key=lambda p: p.stat().st_mtime)
+        self.query_one("#video-first", Input).value = str(latest)
+        self.notify(f"First frame: {latest.name}")
+
+    def _keyframe(self, widget_id: str) -> tuple[bool, Path | None]:
+        """(ok, path) for the first/last frame field; ok is False after an error."""
+        raw = self.query_one(widget_id, Input).value.strip()
+        if not raw:
+            return True, None
+        p = Path(raw).expanduser()
+        if not p.is_absolute():
+            p = self.cfg.output_path / p
+        p = p.resolve()
+        if not p.is_file():
+            self.notify(f"Image not found: {p}", severity="error")
+            return False, None
+        if p.suffix.lower() not in IMAGE_SUFFIXES:
+            self.notify(f"Gufo reads PNG, JPEG and WebP, not {p.suffix}.", severity="error")
+            return False, None
+        return True, p
+
+    @on(Button.Pressed, "#video-generate")
+    def _video_generate(self) -> None:
+        if not engine_available(self.cfg):
+            self.notify(f"{self.cfg.engine} is not installed.", severity="error")
+            return
+        if not self.video_engine.present:
+            self.notify("Install the video engine first (button above).", severity="warning")
+            return
+        status, detail = h3_weights_status(self.cfg)
+        if status != DOWNLOADED:
+            self.notify(f"MiniMax H3 weights not found: {detail}. See the Video tab.", severity="error",
+                        timeout=10)
+            return
+        prompt = self.query_one("#video-prompt", TextArea).text.strip()
+        if not prompt:
+            self.notify("Write a prompt.", severity="warning")
+            return
+        used = gpu_memory_used_gib()
+        if used is not None and used >= GPU_BUSY_GIB:
+            names = ", ".join(running_containers(self.cfg)) or "none"
+            def go(ok: bool | None) -> None:
+                if ok:
+                    self._video_run(prompt)
+            self.push_screen(Confirm(
+                f"Other programs are using {used:.0f} GiB of GPU memory (running containers: {names}). "
+                "MiniMax H3 needs about 34 GiB and usually runs out of memory next to another model, "
+                "even when enough looks free. Stop the other model first, or try anyway?", "Try anyway"), go)
+            return
+        self._video_run(prompt)
+
+    def _video_run(self, prompt: str) -> None:
+        ok_first, first = self._keyframe("#video-first")
+        ok_last, last = self._keyframe("#video-last")
+        if not (ok_first and ok_last):
+            return
+        preset = str(self.query_one("#video-preset", Select).value)
+        frames = None if preset == "dev" else int(self.query_one("#video-frames", Select).value)
+        seed_raw = self.query_one("#video-seed", Input).value.strip()
+        seed = int(seed_raw) if seed_raw else random.randrange(1, 2**31)
+        stamp = now_stamp()
+        out_name = f"h3-{stamp}-frames" if preset == "dev" else f"h3-{stamp}.mp4"
+        report = cache_dir() / "reports" / f"h3-{stamp}.json"
+        cmd = video_cmd(self.cfg, prompt, preset=preset, frames=frames, seed=seed, out_name=out_name,
+                        report=report, first=first, last=last)
+        out = self.cfg.output_path / out_name
+        what = "frames" if preset == "dev" else f"{frames / VIDEO_FPS:.1f} s"
+        mode = ("first and last frame" if first and last else "first frame" if first
+                else "last frame" if last else "text")
+        note = "Loading 135 GB of weights takes a while before the first step; Ctrl+C stops the run."
+
+        def summary(rc: int) -> None:
+            lines = video_report_lines(report) if rc == 0 else []
+            if lines:
+                print("\n\033[1mSummary\033[0m")
+                for line in lines:
+                    print("  " + line)
+            if rc == 0 and out.exists():
+                size = (f"{out.stat().st_size / 1024**2:.1f} MB" if out.is_file()
+                        else f"{len(list(out.glob('*')))} files")
+                print(f"\n\033[32mSaved to {out}\033[0m ({size}, seed {seed})")
+
+        rc = self.run_suspended(cmd, f"MiniMax H3 · {preset} · {what} · from {mode}", note=note, after=summary)
+        log = self.query_one("#video-log", Static)
+        if rc == 0 and out.exists():
+            log.update(f"Saved to {out} (seed {seed})")
+            self.notify(f"Video saved: {out.name}")
+        else:
+            log.update("Video generation failed or was stopped: check the output in the terminal.")
+
     # ---------------------------------------------------------- settings --
 
     @on(Button.Pressed, "#save-settings")
     def _save_settings(self) -> None:
-        for key in ("models_dir", "output_dir", "image", "iris_repo", "iris_ref",
-                    "gpu_arch", "fedora_version", "engine"):
+        for key in ("models_dir", "output_dir", "video_image", "h3_model_dir", "image", "iris_repo",
+                    "iris_ref", "gpu_arch", "fedora_version", "engine"):
             val = self.query_one(f"#set-{key}", Input).value.strip()
             if val:
                 setattr(self.cfg, key, val)
         self.cfg.group_mode = str(self.query_one("#set-group_mode", Select).value)
         self.cfg.save()
         self.query_one("#settings-note", Static).update("Settings saved.")
+        self._set_video_status(self.video_engine)
         self.refresh_models()
         self.load_status(check_remote_too=True)
 
@@ -797,14 +996,14 @@ def main() -> None:
     if "--version" in sys.argv:
         print(__version__)
         return
-    app = IrisCockpit()
+    app = StrixStudio()
     app.run()
     if app.restart:
         # Restart with the freshly installed code, from a clean terminal
         reset_terminal()
-        print("Cockpit updated: restarting...", flush=True)
+        print("Studio updated: restarting...", flush=True)
         os.environ[RESTART_ENV] = "1"
-        os.execv(sys.executable, [sys.executable, "-m", "iris_cockpit", *sys.argv[1:]])
+        os.execv(sys.executable, [sys.executable, "-m", "strix_creative_studio", *sys.argv[1:]])
 
 
 if __name__ == "__main__":

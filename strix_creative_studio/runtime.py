@@ -15,7 +15,10 @@ from datetime import datetime
 from importlib import resources
 from pathlib import Path
 
-CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "iris-cockpit" / "config.json"
+_CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+CONFIG_PATH = _CONFIG_HOME / "strix-creative-studio" / "config.json"
+# Before 0.7.0 the project was called Iris Cockpit: its settings are read once
+OLD_CONFIG_PATH = _CONFIG_HOME / "iris-cockpit" / "config.json"
 
 # Revision of what the cockpit puts into the image on top of upstream Iris
 # (Containerfile + patch-iris.sh). Bump it whenever those change, so the
@@ -43,12 +46,17 @@ class Config:
     # "keep-groups" (rootless podman, recommended) or "video-render"
     group_mode: str = "keep-groups"
     engine: str = "podman"
+    # Video: MiniMax H3 through Gufo, in kyuz0's toolbox image (pulled, not built)
+    video_image: str = "docker.io/kyuz0/amd-strix-halo-toolboxes:rocm-10.0-gufo"
+    h3_model_dir: str = str(Path.home() / "models" / "MiniMax-H3")
 
     @classmethod
     def load(cls) -> "Config":
-        if CONFIG_PATH.exists():
+        for path in (CONFIG_PATH, OLD_CONFIG_PATH):
+            if not path.exists():
+                continue
             try:
-                data = json.loads(CONFIG_PATH.read_text())
+                data = json.loads(path.read_text())
                 known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
                 return cls(**known)
             except (OSError, ValueError, TypeError):
@@ -66,6 +74,10 @@ class Config:
     @property
     def output_path(self) -> Path:
         return Path(self.output_dir).expanduser()
+
+    @property
+    def h3_path(self) -> Path:
+        return Path(self.h3_model_dir).expanduser()
 
 
 # --------------------------------------------------------------------------- #
@@ -137,7 +149,7 @@ def engine_available(cfg: Config) -> bool:
 
 
 def containerfile_path() -> Path:
-    return Path(str(resources.files("iris_cockpit") / "assets" / "Containerfile"))
+    return Path(str(resources.files("strix_creative_studio") / "assets" / "Containerfile"))
 
 
 @dataclass
@@ -296,6 +308,198 @@ def pretty(cmd: list[str]) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Video: MiniMax H3 with Gufo (gufo video)
+# --------------------------------------------------------------------------- #
+
+@dataclass(frozen=True)
+class VideoPreset:
+    key: str
+    label: str
+    note: str
+
+
+VIDEO_PRESETS: list[VideoPreset] = [
+    VideoPreset("fast", "fast · 512x512", "20 steps at a smaller internal size: approximate, about 4 min for 5 s"),
+    VideoPreset("aggressive", "aggressive · 512x512", "like fast, skipping more work: quicker, rougher"),
+    VideoPreset("exact", "exact · 512x512", "the released schedule, 50 steps: best quality, slow"),
+    VideoPreset("exact-1344x768", "exact · 1344x768", "the released schedule at full resolution: slowest, most memory"),
+    VideoPreset("dev", "dev · 3 frames", "5 steps, 3 frames at 256x256, no audio: checks the setup in under a minute"),
+]
+
+VIDEO_FPS = 24
+
+
+def video_frame_counts() -> list[int]:
+    """Lengths Gufo accepts for a video (22 + 17n frames, 5 to 14.375 s at 24 fps)."""
+    return [22 + 17 * n for n in range(6, 20)]
+
+
+@dataclass
+class VideoEngineInfo:
+    present: bool
+    created: str = ""
+    revision: str = ""   # Gufo commit the image was built from
+
+
+def inspect_video_engine(cfg: Config) -> VideoEngineInfo:
+    if not engine_available(cfg):
+        return VideoEngineInfo(present=False)
+    try:
+        out = subprocess.run([cfg.engine, "image", "inspect", cfg.video_image],
+                             capture_output=True, text=True, timeout=20)
+        data = json.loads(out.stdout)[0] if out.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        data = None
+    if not data:
+        return VideoEngineInfo(present=False)
+    labels = (data.get("Config") or {}).get("Labels") or data.get("Labels") or {}
+    return VideoEngineInfo(
+        present=True,
+        created=(data.get("Created") or "")[:19].replace("T", " "),
+        revision=labels.get("org.opencontainers.image.revision", "")[:7],
+    )
+
+
+def h3_weights_status(cfg: Config) -> tuple[str, str]:
+    """(DOWNLOADED/INCOMPLETE/MISSING, detail). Gufo itself checks every file
+    against its pinned manifest when it loads them."""
+    root = cfg.h3_path
+    if not root.is_dir():
+        return MISSING, f"{root} does not exist"
+    missing = [p for p in ("model_index.json", "FL2VA/transformer", "FL2VA/video_vae",
+                           "FL2VA/audio_vae", "FL2VA/text_encoder", "FL2VA/tokenizer")
+               if not (root / p).exists()]
+    if missing:
+        return INCOMPLETE, "missing " + ", ".join(missing)
+    return DOWNLOADED, str(root)
+
+
+H3_DOWNLOAD_HINT = (
+    "Accept the MiniMax H3 license on huggingface.co/MiniMaxAI/MiniMax-H3, then download the FL2VA "
+    "files (about 135 GB) at the revision Gufo pins:\n"
+    "hf download MiniMaxAI/MiniMax-H3 --revision 42ed227ee7df40d41602854ae760620d6eb651fe "
+    "--include LICENSE README.md model_index.json 'FL2VA/**' --local-dir <MiniMax H3 folder>"
+)
+
+
+def cache_dir() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return Path(base) / "strix-creative-studio"
+
+
+def ffmpeg_wrapper_path() -> Path:
+    """The ffmpeg wrapper, copied out of the package so that it is executable."""
+    src = Path(str(resources.files("strix_creative_studio") / "assets" / "ffmpeg-openh264"))
+    dst = cache_dir() / "ffmpeg-openh264"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    data = src.read_bytes()
+    if not dst.exists() or dst.read_bytes() != data:
+        dst.write_bytes(data)
+    dst.chmod(0o755)
+    return dst
+
+
+# MiniMax H3 needs about 34 GiB for the denoiser (more at 1344x768). It also
+# fails next to other GPU programs when plenty of memory looks free: in a test
+# on a Strix Halo it ran out of memory with 97 of 124 GiB free, while an LLM
+# server held 27 GiB. So any sizeable use by others is worth a warning.
+GPU_BUSY_GIB = 4.0
+
+
+def gpu_memory_used_gib() -> float | None:
+    """GPU memory in use right now (GTT + VRAM, all processes), None if unknown."""
+    total = None
+    for kind in ("gtt", "vram"):
+        for p in Path("/sys/class/drm").glob(f"card*/device/mem_info_{kind}_used"):
+            try:
+                total = (total or 0) + int(p.read_text().strip())
+            except (OSError, ValueError):
+                pass
+    return None if total is None else total / 1024**3
+
+
+def running_containers(cfg: Config) -> list[str]:
+    try:
+        out = subprocess.run([cfg.engine, "ps", "--format", "{{.Names}}"],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return out.stdout.split() if out.returncode == 0 else []
+
+
+def pull_video_engine_cmd(cfg: Config) -> list[str]:
+    return [cfg.engine, "pull", cfg.video_image]
+
+
+def video_cmd(cfg: Config, prompt: str, *, preset: str, frames: int | None, seed: int,
+              out_name: str, report: Path, first: Path | None = None,
+              last: Path | None = None) -> list[str]:
+    """podman run ... gufo video. The MP4 (or, with the dev preset, the frames
+    folder) lands in the output folder as out_name; the timing report in `report`."""
+    cfg.output_path.mkdir(parents=True, exist_ok=True)
+    report.parent.mkdir(parents=True, exist_ok=True)
+    wrapper = ffmpeg_wrapper_path()
+    cmd = [cfg.engine, "run", "--rm", "-it", "--name", f"strix-video-{now_stamp()}"]
+    cmd += gpu_args(cfg)
+    cmd += ["--ipc=host", "--userns=keep-id"]
+    cmd += ["-v", f"{cfg.h3_path}:/models/MiniMax-H3:ro",
+            "-v", f"{cfg.output_path}:/output",
+            "-v", f"{report.parent}:/reports",
+            "-v", f"{wrapper}:/usr/local/bin/ffmpeg-openh264:ro",
+            "-e", "GUFO_FFMPEG=/usr/local/bin/ffmpeg-openh264"]
+    inner = ["gufo", "video", "--model", "/models/MiniMax-H3", "--preset", preset,
+             "--seed", str(seed), "--report", f"/reports/{report.name}", "--profile"]
+    if preset == "dev":
+        inner += ["--frames-dir", f"/output/{out_name}"]
+    else:
+        inner += ["--output", f"/output/{out_name}"]
+        if frames:
+            inner += ["--frames", str(frames)]
+    for flag, path in (("--first-frame", first), ("--last-frame", last)):
+        if path is not None:
+            target = f"/keyframes/{flag[2:]}{path.suffix.lower()}"
+            cmd += ["-v", f"{path}:{target}:ro"]
+            inner += [flag, target]
+    # gufo doesn't accept "--": a leading space keeps a prompt starting with "-" from being read as an option
+    cmd += [cfg.video_image] + inner + [(" " + prompt) if prompt.startswith("-") else prompt]
+    return cmd
+
+
+def video_report_lines(report: Path) -> list[str]:
+    """Readable summary of Gufo's timing and memory report ([] if unreadable)."""
+    try:
+        d = json.loads(report.read_text())
+    except (OSError, ValueError):
+        return []
+
+    def sec(key: str) -> str:
+        v = d.get(key)
+        return f"{v / 1000:.1f} s" if isinstance(v, (int, float)) else "-"
+
+    def gib(key: str) -> str:
+        v = d.get(key)
+        return f"{v / 1024**3:.1f} GiB" if isinstance(v, (int, float)) and v else "-"
+
+    lines = []
+    if d.get("output_width"):
+        lines.append(f"Size          {d.get('output_width')}x{d.get('output_height')} "
+                     f"(computed at {d.get('internal_width')}x{d.get('internal_height')})")
+    lines += [
+        f"Prompt        {sec('prompt_ms')}",
+        f"Model setup   {sec('denoiser_setup_ms')}",
+        f"Denoising     {sec('denoiser_ms')} ({d.get('denoiser_evaluations', '?')} evaluations)",
+        f"Video VAE     {sec('video_vae_ms')}",
+    ]
+    if d.get("audio_vae_ms"):
+        lines.append(f"Audio         {sec('audio_vae_ms')}")
+    if d.get("media_ms"):
+        lines.append(f"MP4           {sec('media_ms')}")
+    lines.append(f"Total         {sec('total_ms')}")
+    lines.append(f"Memory peak   {gib('peak_denoiser_bytes')} denoiser, {gib('peak_video_vae_bytes')} video VAE")
+    return lines
+
+
+# --------------------------------------------------------------------------- #
 # Upstream updates (GitHub API, falling back to git ls-remote)
 # --------------------------------------------------------------------------- #
 
@@ -321,7 +525,7 @@ def _github_slug(repo_url: str) -> str | None:
 def _get_json(url: str) -> dict:
     req = urllib.request.Request(url, headers={
         "Accept": "application/vnd.github+json",
-        "User-Agent": "iris-cockpit",
+        "User-Agent": "strix-creative-studio",
     })
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode())
@@ -370,7 +574,8 @@ def check_remote(cfg: Config, installed_sha: str = "") -> RemoteInfo:
 # Updating the cockpit itself
 # --------------------------------------------------------------------------- #
 
-COCKPIT_REPO = "https://github.com/olac-acul/iris-strix-halo.git"
+COCKPIT_REPO = "https://github.com/olac-acul/strix-creative-studio.git"
+PACKAGE = "strix-creative-studio"
 COCKPIT_REF = "main"
 
 
@@ -407,9 +612,9 @@ def _vtuple(v: str) -> tuple[int, ...]:
 def remote_cockpit_version(sha: str) -> str:
     """Read __version__ at commit `sha` from raw.githubusercontent.com (outside the API rate limit)."""
     slug = _github_slug(COCKPIT_REPO)
-    url = f"https://raw.githubusercontent.com/{slug}/{sha}/iris_cockpit/__init__.py"
+    url = f"https://raw.githubusercontent.com/{slug}/{sha}/strix_creative_studio/__init__.py"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "iris-cockpit"})
+        req = urllib.request.Request(url, headers={"User-Agent": PACKAGE})
         with urllib.request.urlopen(req, timeout=10) as r:
             m = re.search(r'__version__\s*=\s*"([^"]+)"', r.read().decode())
             return m.group(1) if m else ""
@@ -421,7 +626,7 @@ def installed_cockpit_commit() -> str:
     """Commit the package was installed from (PEP 610, written by pip and uv)."""
     from importlib.metadata import PackageNotFoundError, distribution
     try:
-        raw = distribution("iris-cockpit").read_text("direct_url.json")
+        raw = distribution(PACKAGE).read_text("direct_url.json")
     except PackageNotFoundError:
         return ""
     try:
@@ -446,13 +651,13 @@ def cockpit_update_cmd(sha: str) -> list[str] | None:
     """
     import importlib.util
     import sys
-    spec = f"iris-cockpit @ git+{COCKPIT_REPO}@{sha}"
+    spec = f"{PACKAGE} @ git+{COCKPIT_REPO}@{sha}"
     if importlib.util.find_spec("pip") is not None:
         return [sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
                 "--no-cache-dir", "--force-reinstall", spec]
     if shutil.which("uv"):
         return ["uv", "pip", "install", "--python", sys.executable,
-                "--reinstall-package", "iris-cockpit", spec]
+                "--reinstall-package", PACKAGE, spec]
     return None
 
 
