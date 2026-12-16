@@ -30,7 +30,7 @@ RUN dnf -y install --setopt=install_weak_deps=False \
 
 # Local changes to Iris (see the script). Copied after the ROCm layer so that
 # editing it does not download ROCm again.
-COPY patch-iris.sh /usr/local/lib/iris-cockpit/patch-iris.sh
+COPY patch-iris.sh iris-tmux-kitty.c /usr/local/lib/iris-cockpit/
 
 # A new IRIS_COMMIT only invalidates the layers from here on: Iris updates do
 # not download ROCm again.

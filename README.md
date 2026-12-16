@@ -56,13 +56,13 @@ With *Show the image in the terminal* ticked, Iris draws the result directly in 
 - **Kitty and Ghostty** work locally and over SSH, because Iris recognizes them from `TERM`. With Kitty you can use `kitten ssh` if the server lacks Kitty's terminfo.
 - **WezTerm, iTerm2 and Konsole** work locally. Over SSH their environment variables are not forwarded, so Iris does not recognize them.
 - **Alacritty, GNOME Terminal/Ptyxis** and other terminals without these protocols cannot show images.
-- **tmux** works with Kitty and Ghostty (from the cockpit, after the image has been built with cockpit 0.5.0 or later) once passthrough is enabled. Add this line to `~/.tmux.conf` on the server and reload it with `tmux source-file ~/.tmux.conf`:
+- **tmux** works with Kitty (0.28 or later) and Ghostty, from the cockpit, after the image has been built with cockpit 0.6.0 or later, once passthrough is enabled. Add this line to `~/.tmux.conf` on the server and reload it with `tmux source-file ~/.tmux.conf`:
 
   ```
   set -g allow-passthrough on
   ```
 
-  Inside tmux the cockpit asks tmux which terminal it is attached to and Iris wraps its graphics in tmux's passthrough sequence. tmux doesn't know about the picture, so scrolling or switching windows can erase it.
+  Inside tmux the cockpit asks tmux which terminal it is attached to and its cell size. Iris sends the picture to the terminal through tmux's passthrough, then draws it with Kitty's [Unicode placeholders](https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders): special characters that tmux handles as ordinary text. The picture scrolls with the text, survives window switches and redraws, and stays in tmux's scrollback. It is sized to fit the window.
 - **screen** blocks the graphics escape codes.
 
 If nothing appears, the image is still saved in `~/iris/output`.
@@ -106,7 +106,7 @@ Folders can be changed in the **Settings** tab.
 The image applies two small patches to Iris before compiling ([`patch-iris.sh`](iris_cockpit/assets/patch-iris.sh)):
 
 - **cli-size**: the interactive session reads its starting size from `IRIS_CLI_WIDTH` / `IRIS_CLI_HEIGHT`, while upstream always starts at 256x256.
-- **tmux-passthrough**: when `TMUX` is set, the Kitty graphics codes are wrapped in tmux's passthrough sequence, so pictures reach the real terminal.
+- **tmux-placeholders**: when `TMUX` is set, Kitty pictures go through tmux's passthrough and are drawn with Unicode placeholders, so tmux keeps them in place ([`iris-tmux-kitty.c`](iris_cockpit/assets/iris-tmux-kitty.c), appended to Iris's `terminals.c`).
 
 If Iris's code changes and a patch no longer applies, the build still succeeds and Iris behaves like upstream (the session starts at 256x256, no pictures inside tmux).
 

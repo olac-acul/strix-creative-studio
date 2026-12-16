@@ -676,8 +676,8 @@ class IrisCockpit(App):
         """Inside tmux, why pictures might not appear ("" if nothing to say)."""
         if not os.environ.get("TMUX"):
             return ""
-        if self._image_rev() < 3:
-            return ("Inside tmux this image can't show pictures: "
+        if self._image_rev() < 4:
+            return ("Inside tmux this image can't show pictures properly: "
                     "press Install / update once in the Status tab.")
         if tmux_passthrough_off():
             return ("tmux blocks the pictures: add 'set -g allow-passthrough on' to ~/.tmux.conf, "

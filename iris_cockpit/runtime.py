@@ -23,7 +23,8 @@ CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) /
 #   1: initial image
 #   2: patch cli-size (interactive session starts at IRIS_CLI_WIDTH x IRIS_CLI_HEIGHT)
 #   3: patch tmux-passthrough (images shown inside tmux)
-IMAGE_REV = "3"
+#   4: patch tmux-placeholders (images inside tmux scroll with the text)
+IMAGE_REV = "4"
 
 
 # --------------------------------------------------------------------------- #
@@ -197,28 +198,34 @@ def gpu_args(cfg: Config) -> list[str]:
     return args
 
 
-def tmux_client_term() -> str:
-    """Inside tmux, the TERM of the terminal tmux is attached to (e.g. xterm-kitty)."""
+def tmux_client_info() -> tuple[str, str]:
+    """Inside tmux: the TERM of the terminal tmux is attached to (e.g. xterm-kitty)
+    and its cell size in pixels ("10x20", "" if unknown). ("", "") outside tmux."""
     if not os.environ.get("TMUX"):
-        return ""
+        return "", ""
     try:
-        r = subprocess.run(["tmux", "display-message", "-p", "#{client_termname}"],
+        r = subprocess.run(["tmux", "display-message", "-p",
+                            "#{client_termname} #{client_cell_width}x#{client_cell_height}"],
                            capture_output=True, text=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
-        return ""
-    term = r.stdout.strip() if r.returncode == 0 else ""
-    return term if re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", term) else ""
+        return "", ""
+    parts = r.stdout.split() if r.returncode == 0 else []
+    term = parts[0] if parts and re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", parts[0]) else ""
+    cell = parts[1] if len(parts) > 1 and re.fullmatch(r"[1-9][0-9]{0,2}x[1-9][0-9]{0,2}", parts[1]) else ""
+    return term, cell
 
 
 def terminal_env_args() -> list[str]:
     """Terminal variables for the container, so that --show can pick
     Kitty/Ghostty/WezTerm/iTerm2/Konsole. Inside tmux, TERM is the real
-    terminal's (tmux's own TERM hides it) and TMUX tells the patched Iris to
-    wrap the graphics codes in tmux's passthrough sequence."""
+    terminal's (tmux's own TERM hides it), TMUX tells the patched Iris to draw
+    with Unicode placeholders, and IRIS_CELL_SIZE gives it the cell size."""
     args: list[str] = []
-    real_term = tmux_client_term()
+    real_term, cell = tmux_client_info()
     if real_term:
         args += ["-e", f"TERM={real_term}", "-e", "TMUX"]
+        if cell:
+            args += ["-e", f"IRIS_CELL_SIZE={cell}"]
     names = ["TERM_PROGRAM", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "WEZTERM_PANE", "KONSOLE_VERSION"]
     if not real_term:
         names.insert(0, "TERM")

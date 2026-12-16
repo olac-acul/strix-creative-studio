@@ -6,6 +6,7 @@
 #
 # Usage: patch-iris.sh [source dir]   (default /opt/iris)
 set -e
+PATCH_DIR=$(cd "$(dirname "$0")" && pwd)
 cd "${1:-/opt/iris}"
 
 # --------------------------------------------------------------------------
@@ -38,39 +39,39 @@ else
 fi
 
 # --------------------------------------------------------------------------
-# tmux-passthrough: inside tmux (TMUX set) the Kitty graphics escape codes are
-# wrapped in tmux's passthrough sequence (ESC P tmux; ... ESC \, with every
-# ESC doubled), so they reach the real terminal. tmux needs
-# "set -g allow-passthrough on". The cockpit also sets TERM to the terminal
-# tmux is attached to (#{client_termname}), so Iris recognizes Kitty.
+# tmux-placeholders: inside tmux (TMUX set) Kitty images are sent in tmux's
+# passthrough sequence and drawn with Unicode placeholders (U+10EEEE), which
+# tmux treats as text: pictures scroll, survive redraws and stay in the
+# scrollback. Code in iris-tmux-kitty.c, appended to terminals.c. tmux needs
+# "set -g allow-passthrough on"; the cockpit sets TERM to the terminal tmux is
+# attached to (#{client_termname}) and IRIS_CELL_SIZE to its cell size.
 # --------------------------------------------------------------------------
-if grep -q -F 'iris_in_tmux' terminals.c; then
-    echo "patch tmux-passthrough: already applied"
-elif [ "$(grep -c -F 'printf("\033\\");' terminals.c)" = 1 ] \
-   && [ "$(grep -c -F 'if (first) {' terminals.c)" = 1 ] \
+if grep -q -F 'iris_tmux_kitty_send' terminals.c; then
+    echo "patch tmux-placeholders: already applied"
+elif [ -f "$PATCH_DIR/iris-tmux-kitty.c" ] \
+   && [ "$(grep -c -F 'int format, int width, int height) {' terminals.c)" = 1 ] \
+   && grep -q -F 'static char *base64_encode(const unsigned char *data, size_t len, size_t *out_len)' terminals.c \
+   && grep -q -F 'static int terminal_zoom' terminals.c \
    && grep -q -F '#include <unistd.h>' terminals.c; then
     awk '
-        { line = $0 }
-        index(line, "if (first) {") {
-            print "        if (iris_in_tmux()) fputs(\"\\033Ptmux;\\033\", stdout);"
-        }
-        index(line, "printf(\"\\033\\\\\");") {
-            print "        if (iris_in_tmux()) fputs(\"\\033\", stdout);"
-            print line
-            print "        if (iris_in_tmux()) fputs(\"\\033\\\\\", stdout);"
-            next
-        }
         { print }
-        line == "#include <unistd.h>" {
+        $0 == "#include <unistd.h>" {
             print ""
-            print "/* iris-cockpit: inside tmux, wrap graphics in the passthrough sequence */"
+            print "/* iris-cockpit: Kitty images inside tmux (see the end of this file) */"
             print "static int iris_in_tmux(void) {"
             print "    const char *t = getenv(\"TMUX\");"
             print "    return t && *t;"
             print "}"
+            print "static int iris_tmux_kitty_send(const unsigned char *data, size_t size,"
+            print "                                int format, int width, int height);"
         }
-    ' terminals.c > terminals.c.new && mv terminals.c.new terminals.c
-    echo "patch tmux-passthrough: applied"
+        index($0, "int format, int width, int height) {") {
+            print "    if (iris_in_tmux()) return iris_tmux_kitty_send(data, size, format, width, height);"
+        }
+    ' terminals.c > terminals.c.new
+    cat "$PATCH_DIR/iris-tmux-kitty.c" >> terminals.c.new
+    mv terminals.c.new terminals.c
+    echo "patch tmux-placeholders: applied"
 else
-    echo "WARNING patch tmux-passthrough: Iris code changed, not applied (no images inside tmux)"
+    echo "WARNING patch tmux-placeholders: Iris code changed, not applied (no images inside tmux)"
 fi

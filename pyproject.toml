@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "iris-cockpit"
-version = "0.5.0"
+version = "0.6.0"
 description = "TUI to install, update and use antirez/iris.c in Podman on AMD Strix Halo"
 requires-python = ">=3.10"
 dependencies = ["textual>=1.0"]
@@ -17,4 +17,4 @@ iris-cockpit = "iris_cockpit.app:main"
 packages = ["iris_cockpit"]
 
 [tool.setuptools.package-data]
-iris_cockpit = ["assets/Containerfile", "assets/patch-iris.sh"]
+iris_cockpit = ["assets/Containerfile", "assets/patch-iris.sh", "assets/iris-tmux-kitty.c"]
