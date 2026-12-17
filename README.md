@@ -106,14 +106,14 @@ Gufo checks the files against its pinned manifest every time it loads them and r
 | `fast` | 512 × 512 | 20 steps at a smaller internal size, approximate. A 5 s video took about 4 minutes on a Strix Halo. |
 | `aggressive` | 512 × 512 | Like `fast`, skipping more work. |
 | `exact` | 512 × 512 | The released schedule, 50 steps: best quality, slow. A 5 s video took about 21 minutes on a Strix Halo (memory peak 38 GiB); it keeps the colours of a first frame better than `fast`, and the motion is more natural. |
-| `exact-1344x768` | 1344 × 768 | The released schedule at full resolution: slowest, most memory. |
+| `exact-1344x768` | 1344 × 768 | The released schedule at full resolution: the sharpest result, but slow. A 5 s video took about 1 h 47 min on a Strix Halo (92 min of denoising, 15 min of video decoding; memory peak 41 GiB). |
 | `dev` | 3 frames, 256 × 256 | No audio, no MP4: checks the setup in under a minute. |
 
 **Length** goes from 5.2 to 14.4 seconds at 24 frames per second (H3 takes 22 + 17n frames). Leave the seed empty for a random one: the studio prints it, so you can repeat a video you like.
 
 **First and last frame.** *First frame* animates an image (PNG, JPEG or WebP); **Latest image as first frame** fills in the newest image from the output folder, so you can go straight from the Images tab to a video. *Last frame* sets the image the video ends on; with both, H3 makes the transition. The first frame sets the aspect ratio, the preset the size. `fast` and `aggressive` follow the frames less closely than `exact`.
 
-While it runs, Gufo prints the phases (prompt, denoising, video and audio decoding). At the end the studio shows a summary with the time of each phase and the memory peak. Loading the weights takes a while before the first step. The denoiser needs about 34 GiB of GPU memory with `fast` and 38 GiB with `exact`, more at 1344 × 768. In practice H3 doesn't run next to another model (for example an LLM server): in one test it ran out of memory with 97 of 124 GiB free while an LLM server held 27 GiB. The Video tab shows how much GPU memory other programs are using and asks for confirmation before starting if it's more than 4 GiB.
+While it runs, Gufo prints the phases (prompt, denoising, video and audio decoding). At the end the studio shows a summary with the time of each phase and the memory peak. Loading the weights takes a while before the first step. The denoiser needs about 34 GiB of GPU memory with `fast`, 38 GiB with `exact` and 41 GiB with `exact-1344x768`. In practice H3 doesn't run next to another model (for example an LLM server): in one test it ran out of memory with 97 of 124 GiB free while an LLM server held 27 GiB. The Video tab shows how much GPU memory other programs are using and asks for confirmation before starting if it's more than 4 GiB.
 
 **libx264.** Gufo encodes the video with `libx264`, but the toolbox's Fedora ffmpeg doesn't have it ([issue #149](https://github.com/kyuz0/amd-strix-halo-toolboxes/issues/149)). The studio mounts a small ffmpeg wrapper ([`ffmpeg-openh264`](strix_creative_studio/assets/ffmpeg-openh264)) through `GUFO_FFMPEG`: if `libx264` is missing it encodes with `libopenh264` at a high bitrate, otherwise it changes nothing.
 
@@ -193,6 +193,6 @@ podman run --rm -it --device /dev/kfd --device /dev/dri \
 
 **The studio ignores keys after "Update studio".** Close it (Ctrl+Q, or close the terminal window) and start `strix-creative-studio` again. After restarting itself, the studio logs what it receives from the terminal for one minute in `~/.cache/strix-creative-studio/restart.log`: if keys don't show up there, they never reached the TUI. Please attach that file when reporting the problem.
 
-**A video stops with an out-of-memory error.** MiniMax H3 needs about 34 GiB of GPU memory (more with `exact-1344x768` and long videos). Stop other models that are loaded (for example an LLM server) or try `fast` with a shorter length.
+**A video stops with an out-of-memory error.** MiniMax H3 needs about 34 GiB of GPU memory (about 41 GiB with `exact-1344x768`, more with long videos). Stop other models that are loaded (for example an LLM server) or try `fast` with a shorter length.
 
 **Large models run out of memory.** On Strix Halo the GPU uses GTT memory, whose limit depends on the kernel. The Status tab shows how much the driver sees; AMD documents the `amd-ttm` tool (`pipx install amd-debug-tools`) to raise it.
